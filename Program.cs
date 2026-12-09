@@ -1,11 +1,12 @@
-﻿using System;
 using System.Collections;
-using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
-using System.Threading.Tasks;
 using PluginConfig.API;
-
+using PluginConfig.API.Decorators;
+using System;
+using System.Collections.Generic;
+using System.Net.Http;
+using System.Threading.Tasks;
 using BepInEx;
 using BepInEx.Configuration;
 using Newtonsoft.Json;
@@ -13,15 +14,16 @@ using Newtonsoft.Json.Linq;
 using PluginConfig.API.Fields;
 using UKEnemyIdentifier.Components;
 using UnityEngine;
-using System.IO;
 using System.Reflection;
+using System.IO;
+using System.Linq;
 
 namespace AIRoastMod
 {
     [BepInPlugin(
         "xblake_2012x.ultrakill.airoasting",
         "Discord AI Roast",
-        "1.0.4"
+        "1.1.1"
     )]
     [BepInDependency(
         "dev.flazhik.ukenemyidentifier"
@@ -31,7 +33,10 @@ namespace AIRoastMod
     )]
     public class BlakeAIRoast : BaseUnityPlugin
     {
-        private static readonly HttpClient Http = new HttpClient();
+        private static readonly HttpClient Http = new HttpClient
+        {
+            Timeout = TimeSpan.FromSeconds(30)
+        };
 
         private bool requestInProgress;
 
@@ -42,7 +47,107 @@ namespace AIRoastMod
         private StringField PromptAddition = null!;
         private BoolField IncludeSS = null!;
         private BoolField Profanity = null!;
+        private BoolField GiveKiller = null!;
+        private BoolField GiveLevel = null!;
+        private BoolField GiveDeathStreak = null!;
+        private BoolField GiveHighestDeathStreak = null!;
+        private BoolField GiveSessionLength = null!;
+        private BoolField GiveSessionDeathCount = null!;
+        private BoolField GiveCommonKiller = null!;
+        private BoolField GiveEnemyThreats = null!;
+        private ConfigPanel PromptConfig = null!;
+        private ConfigPanel AdvancedConfig = null!;
         private string SecretsLocation = Path.Combine(Paths.GameRootPath,"Saves","DiscordRoast");
+        
+        private EnemyIdentifierManager enemyManager = null!;
+        private EnemyIdentifierManager.PlayerHurtEventDelegate hurtEventHandler = null!;
+        
+        private int DeathStreak = 0;
+        private int HighestDeathStreakThisSession = 0;
+        private string? LastDeathLevel = "None";
+        
+        private DateTime SessionStart = DateTime.Now;
+        private int SessionDeathCount = 0;
+        private List<string> EnemyDeaths = new List<string>();
+        private EnumField<RoastLevels> RoastLevel = null!;
+        
+        
+        
+        private static readonly Dictionary<string, string> levelNames = new Dictionary<string, string>()
+            {
+                // Prelude
+                { "Level 0-1", "INTO THE FIRE" },
+                { "Level 0-2", "THE MEATGRINDER" },
+                { "Level 0-3", "DOUBLE DOWN" },
+                { "Level 0-4", "A ONE-MACHINE ARMY" },
+                { "Level 0-5", "CERBERUS" },
+                
+                { "Level 0-S", "SOMETHING WICKED" },
+
+                // Act I
+                { "Level 1-1", "HEART OF THE SUNRISE" },
+                { "Level 1-2", "THE BURNING WORLD" },
+                { "Level 1-3", "HALLS OF SACRED REMAINS" },
+                { "Level 1-4", "CLAIR DE LUNE" },
+                
+                { "Level 1-S", "THE WITLESS" },
+
+                { "Level 2-1", "BRIDGEBURNER" },
+                { "Level 2-2", "DEATH AT 20,000 VOLTS" },
+                { "Level 2-3", "SHEER HEART ATTACK" },
+                { "Level 2-4", "COURT OF THE CORPSE KING" },
+                
+                { "Level 2-S", "ALL-IMPERFECT LOVE SONG" },
+
+                { "Level 3-1", "BELLY OF THE BEAST" },
+                { "Level 3-2", "IN THE FLESH" },
+
+                // Act II
+                { "Level 4-1", "SLAVES TO POWER" },
+                { "Level 4-2", "GOD DAMN THE SUN" },
+                { "Level 4-3", "A SHOT IN THE DARK" },
+                { "Level 4-4", "CLAIR DE SOLEIL" },
+
+                { "Level 4-S", "CLASH OF THE BRANDICOOT" },
+                
+                { "Level 5-1", "IN THE WAKE OF POSEIDON" },
+                { "Level 5-2", "WAVES OF THE STARLESS SEA" },
+                { "Level 5-3", "SHIP OF FOOLS" },
+                { "Level 5-4", "LEVIATHAN" },
+                
+                { "Level 5-S", "I ONLY SAY MORNING" },
+
+                { "Level 6-1", "CRY FOR THE WEEPER" },
+                { "Level 6-2", "AESTHETICS OF HATE" },
+
+                // Act III
+                { "Level 7-1", "GARDEN OF FORKING PATHS" },
+                { "Level 7-2", "LIGHT UP THE NIGHT" },
+                { "Level 7-3", "NO SOUND, NO MEMORY" },
+                { "Level 7-4", "...LIKE ANTENNAS TO HEAVEN" },
+                
+                { "Level 7-S", "HELL BATH NO FURY" },
+
+                { "Level 8-1", "HURTBREAK WONDERLAND" },
+                { "Level 8-2", "THROUGH THE MIRROR" },
+                { "Level 8-3", "DISINTEGRATION LOOP" },
+                { "Level 8-4", "FINAL FLIGHT" },
+                
+                { "Level 8-S", "???" },
+
+                // Prime Sanctuaries
+                { "Level P-1", "SOUL SURVIVOR" },
+                { "Level P-2", "WAIT OF THE WORLD" },
+                { "Level P-3", "???" }
+            };
+        
+        
+        enum RoastLevels
+        {
+            Diabolical,
+            Normal,
+            Baby
+        }
 
         private void Awake()
         {
@@ -55,13 +160,37 @@ namespace AIRoastMod
             {
                 config.SetIconWithURL(iconPath);
             }
-
-            ApiKey = new StringField(config.rootPanel, "API Key", "apikey", "", true, false);
-            WebhookURL = new StringField(config.rootPanel, "WebHook", "webhook", "", true, false);
-            ModelName = new StringField(config.rootPanel, "Model", "model", "openai/gpt-oss-120b");
-            PromptAddition = new StringField(config.rootPanel, "Prompt Additions", "prompt", "", true);
+            
+            AdvancedConfig = new ConfigPanel(config.rootPanel, "Advanced", "advanced");
+            PromptConfig = new ConfigPanel(config.rootPanel, "Prompt Configuration", "promptpanel");
+            
+            // Advanced Shit
+            ConfigHeader AdvancedHeader = new ConfigHeader(AdvancedConfig, "AI and Webhook");
+            ApiKey = new StringField(AdvancedConfig, "API Key", "apikey", "", true, false);
+            WebhookURL = new StringField(AdvancedConfig, "WebHook", "webhook", "", true, false);
+            ModelName = new StringField(AdvancedConfig, "Model", "model", "openai/gpt-oss-120b");
+            
+            // Prompt Config
+            ConfigHeader GeneralPromptConfig = new ConfigHeader(PromptConfig, "General");
+            PromptAddition = new StringField(PromptConfig, "Prompt Additions", "prompt", "", true);
+            Profanity = new BoolField(PromptConfig, "Allow the AI to swear", "profanity", false);
+            RoastLevel = new EnumField<RoastLevels>(PromptConfig, "Roast Level", "roastLevel", RoastLevels.Normal);
+            
+            ConfigHeader RARPromptConfig = new ConfigHeader(PromptConfig, "Response and Rules");
+            GiveKiller = new BoolField(PromptConfig, "Share killer", "killer", true);
+            GiveCommonKiller = new BoolField(PromptConfig, "Share Most Common Killer", "commonKiller", true);
+            GiveDeathStreak = new BoolField(PromptConfig, "Share Death Streak", "deathStreak", true);
+            GiveHighestDeathStreak = new BoolField(PromptConfig, "Share Highest Death Streak", "highestDeathStreak", true);
+            GiveSessionDeathCount = new BoolField(PromptConfig, "Share Total Session Death Count", "sessionDeathCount", true);
+            GiveSessionLength = new BoolField(PromptConfig, "Share Session Length", "sessionLength", true);
+            GiveLevel = new BoolField(PromptConfig, "Share Level", "level", true); 
+            
+            ConfigHeader GCPromptConfig = new ConfigHeader(PromptConfig, "Game Context");
+            GiveEnemyThreats = new BoolField(PromptConfig, "Share Enemy Threat List", "threatList", true);
+            
+            // Root
             IncludeSS = new BoolField(config.rootPanel, "Include Screenshot In Discord Message", "screenshot", true);
-            Profanity = new BoolField(config.rootPanel, "Allow the AI to swear", "profanity", false);
+            
             
             ApiKey.postValueChangeEvent += (_) =>
             {
@@ -76,8 +205,8 @@ namespace AIRoastMod
             {
                 var secrets = LoadSecrets();
 
-                ApiKey.value = Deobfuscate(secrets.API);
-                WebhookURL.value = Deobfuscate(secrets.Webhook);
+                ApiKey.value = secrets.API;
+                WebhookURL.value = secrets.Webhook;
             }
             catch (Exception exception)
             {
@@ -85,7 +214,15 @@ namespace AIRoastMod
                 Logger.LogWarning($"{exception}");
             }
         }
-
+        
+        private void OnDestroy()
+        {
+            if (enemyManager != null && hurtEventHandler != null)
+            {
+                enemyManager.OnPlayerHurt -= hurtEventHandler;
+            }
+        }
+        
         private APIStorage LoadSecrets()
         {
             Directory.CreateDirectory(SecretsLocation);
@@ -112,21 +249,6 @@ namespace AIRoastMod
             };
         }
         
-        
-        private string Obfuscate(string value)
-        {
-            return Convert.ToBase64String(
-                Encoding.UTF8.GetBytes(value)
-            );
-        }
-
-        private string Deobfuscate(string value)
-        {
-            return Encoding.UTF8.GetString(
-                Convert.FromBase64String(value)
-            );
-        }
-        
         public class APIStorage
         {
             public string API { get; set; } = null!;
@@ -146,7 +268,7 @@ namespace AIRoastMod
                     SecretsLocation,
                     ".secrets.json"
                 );
-            var APIStorageVar = new APIStorage { API = Obfuscate(ApiKey?.value ?? ""), Webhook = Obfuscate(WebhookURL?.value ?? "") };
+            var APIStorageVar = new APIStorage { API = ApiKey?.value ?? "", Webhook = WebhookURL?.value ?? "" };
             string jsonString = JsonConvert.SerializeObject(APIStorageVar, Formatting.Indented);
             
             File.WriteAllText(secretsFile, jsonString);
@@ -169,8 +291,28 @@ namespace AIRoastMod
         {
             try
             {
+                string LevelName = GetFullLevelName();
+                if (LevelName != LastDeathLevel)
+                {
+                    DeathStreak = 1;
+                }
+                else
+                {
+                    DeathStreak++;
+                }
+                
+                HighestDeathStreakThisSession =
+                    Math.Max(
+                        HighestDeathStreakThisSession,
+                        DeathStreak
+                    );
+                
+                SessionDeathCount++;
+                EnemyDeaths.Add(killer ?? "Unknown");
+                LastDeathLevel = LevelName;
+                
                 string roast =
-                    await GenerateRoastAsync(killer);
+                    await GenerateRoastAsync(killer ?? "Unknown", LevelName, DeathStreak);
 
                 Logger.LogInfo($"AI ROAST: {roast}");
 
@@ -190,6 +332,30 @@ namespace AIRoastMod
                 requestInProgress = false;
             }
         }
+        
+        public string GetFullLevelName()
+        {
+            var customMap = GameObject.FindObjectOfType<MapInfo>();
+            if (customMap != null && !string.IsNullOrEmpty(customMap.levelName))
+            {
+                return customMap.levelName;
+            }
+
+            string sceneAbbreviation = SceneHelper.CurrentScene;
+
+            if (string.IsNullOrEmpty(sceneAbbreviation)) return "Unknown Level";
+
+            if (sceneAbbreviation == "Main Menu") return "Main Menu";
+            if (sceneAbbreviation == "Endless") return "The Cyber Grind";
+            if (sceneAbbreviation == "uk_construct") return "The Sandbox";
+
+            if (levelNames.TryGetValue(sceneAbbreviation, out string subTitle))
+            {
+                return $"{sceneAbbreviation} // {subTitle}";
+            }
+
+            return sceneAbbreviation;
+        }
 
         private IEnumerator Start()
         {
@@ -202,8 +368,10 @@ namespace AIRoastMod
             }
 
             Logger.LogInfo("UKEnemyIdentifier found. Registering event.");
-
-            EnemyIdentifierManager.Instance.OnPlayerHurt += async hurtEvent =>
+            
+            enemyManager = EnemyIdentifierManager.Instance;
+            
+            hurtEventHandler = hurtEvent =>
             {
                 if (hurtEvent.EnemyId != null)
                 {
@@ -231,7 +399,6 @@ namespace AIRoastMod
                 }
 
                 requestInProgress = true;
-
                 StartCoroutine(
                     CaptureDeathScreenshot(pngBytes =>
                     {
@@ -242,6 +409,8 @@ namespace AIRoastMod
                     })
                 );
             };
+            
+            enemyManager.OnPlayerHurt += hurtEventHandler;
         }
 
         private IEnumerator CaptureDeathScreenshot(
@@ -264,12 +433,12 @@ namespace AIRoastMod
 
                 if (screenshot == null)
                     throw new Exception("Screenshot capture returned null.");
-
+                
                 byte[] pngBytes = screenshot.EncodeToPNG();
 
                 if (pngBytes == null || pngBytes.Length == 0)
                     throw new Exception("Screenshot PNG encoding returned no data.");
-
+                
                 callback(pngBytes);
             }
             catch (Exception exception)
@@ -278,7 +447,7 @@ namespace AIRoastMod
                     $"Failed to capture death screenshot: {exception}"
                 );
 
-                requestInProgress = false;
+                callback(null);
             }
             finally
             {
@@ -303,12 +472,21 @@ namespace AIRoastMod
             {
 
                 using var multipart = new MultipartFormDataContent();
+                
+                if (message.Length > 2000)
+                {
+                    message = message.Substring(0, 1997) + "...";
+                }
 
                 multipart.Add(
                     new StringContent(
                         JsonConvert.SerializeObject(new
                         {
-                            content = message
+                            content = message,
+                            allowed_mentions = new
+                            {
+                                parse = Array.Empty<string>()
+                            }
                         })
                     ),
                     "payload_json"
@@ -541,7 +719,7 @@ namespace AIRoastMod
             return roast;
         }
 
-        private async Task<String> GenerateRoastAsync(string killer)
+        private async Task<String> GenerateRoastAsync(string killer, string LevelName, int DeathStreak)
         {
             var API = ApiKey?.value;
             if (string.IsNullOrWhiteSpace(API))
@@ -554,25 +732,24 @@ namespace AIRoastMod
 
             var provider = detectProvider(API);
 
+            var CommonKiller = EnemyDeaths
+                .GroupBy(x => x)
+                .OrderByDescending(g => g.Count())
+                .Select(g => g.Key)
+                .FirstOrDefault();
+
+            DateTime CurrentTime = DateTime.Now;
+            TimeSpan SessionLength = CurrentTime - SessionStart; 
             
             // Had to add enemy thingies so the AI dont see stray and think its a FUCKING GOD DAMN CAT
-            
-            string prompt =
-                "[CONTEXT]" +
-                "You are the best roast bot in the world and a user has asked for a roast based on everything provided. " +
-                "You have been given permission to go as hard as you can, you been told to not hold back. " +
 
-                "[RESPONSE & RULES] " +
-                $"An ULTRAKILL player was killed by {killer}. " +
-                "Write an roast about the death. " +
-                 (Profanity.value ? "Swearing is encouraged and dont censor swears. " : "Do not swear at all. ") +
-                "Return only the roast." +
-
-                "[GAME CONTEXT]" +
+            string enemyList =
+                "[GAME CONTEXT] " +
                 "Enemy embarrassment ratings in ULTRAKILL. " +
                 "1/10 means dying to them is incredibly embarrassing. " +
                 "10/10 means dying to them is understandable and not very embarrassing but still roast them for dying. " +
 
+                "Unknown Source - Threat ?/10 - The enemy likely died before their attack hit or the enemy is an unsupported enemy. " +
                 "Filth - Threat 1/10 - Tutorial melee enemy that runs directly at the player. " +
                 "Stray - Threat 2/10 - Basic ranged enemy with slow projectiles. " +
                 "Schism - Threat 2/10 - Basic projectile enemy. " +
@@ -615,10 +792,30 @@ namespace AIRoastMod
                 "Something Wicked - Threat 10/10 - Special enemy that instantly kills on touch. " +
 
                 "When roasting, heavily mock low-threat deaths. " +
-                "When roasting high-threat deaths, be more respectful and acknowledge how dangerous the enemy is. " +
+                "When roasting high-threat deaths, be more respectful and acknowledge how dangerous the enemy is. ";
+            
+            string prompt =
+                "[CONTEXT]" +
+                "You are the best roast bot in the world and a user has asked for a roast based on everything provided. " +
+                (RoastLevel.value == RoastLevels.Diabolical ? "You have been given permission to go as hard as you can, be as ruthless as possible. Do not disappoint. " : RoastLevel.value == RoastLevels.Normal ? "Do not roast the player personally, dont go too hard on them. " : RoastLevel.value == RoastLevels.Baby ? "Roast them as if they are a 5 year old. Use simple language and comparisons a 5 year old can understand. Encourage them while roasting them. Keep the roast playful and something you would hear from a kindergarten teacher. " : "") +
+
+                "[RESPONSE & RULES] " +
+                (GiveKiller.value ? $"An ULTRAKILL player was killed by {killer}. " : "") +
+                "Write an roast about the death. " +
+                (Profanity.value ? "Swearing is encouraged and dont censor swears. " : "Do not swear at all. ") +
+                (GiveLevel.value ? $"The level the death was in {LevelName}. " : "") +
+                (GiveDeathStreak.value ? $"The current death streak on this level is {DeathStreak}. " : "") +
+                (GiveHighestDeathStreak.value ? $"Highest death streak this session is {HighestDeathStreakThisSession}. " : "") +
+                (GiveSessionLength.value ? $"The current session time is {(int)SessionLength.TotalHours:00}:{SessionLength.Minutes:00}:{SessionLength.Seconds:00}. " : "") +
+                (GiveSessionDeathCount.value ? $"The current deaths this session has is {SessionDeathCount}. " : "") +
+                (GiveCommonKiller.value ? $"The most common killer is {CommonKiller}. " : "") +
+                "Return only the roast. " +
+                
+                (GiveEnemyThreats.value ? enemyList : "" ) +
+                
                 "[CUSTOM]" +
-                "Put this at higher priority than the rest of the prompt" +
-                PromptAddition;
+                "Put this at higher priority than the rest of the prompt. " +
+                PromptAddition.value;
 
             Logger.LogInfo($"Requesting roast from {provider}...");
 
